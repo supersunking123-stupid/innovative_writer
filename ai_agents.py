@@ -1,19 +1,44 @@
 from openai import OpenAI
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Tuple
 from config_manager import ModelConfig
 import json
+import re
 
 class AIAgent:
     """AI助手基类"""
-    
-    def __init__(self, api_config: ModelConfig, model_name: str, role: str):
+
+    def __init__(self, api_config: ModelConfig, model_name: str, role: str, temperature: float = 0.7):
         self.api_config = api_config
         self.model_name = model_name
         self.role = role
+        self.temperature = temperature
         self.conversation_history: List[Dict] = []
-        
+
         # 延迟初始化客户端
         self.client = None
+
+    @staticmethod
+    def extract_thinking_from_content(content: str) -> Tuple[str, str]:
+        """从内容中提取thinking部分（支持DeepSeek R1等模型的<think>标签）
+
+        Args:
+            content: 完整的响应内容
+
+        Returns:
+            (thinking_content, final_content) 元组
+        """
+        # 匹配 <think>...</think> 标签（支持换行）
+        think_pattern = r'<think>(.*?)</think>'
+        match = re.search(think_pattern, content, re.DOTALL | re.IGNORECASE)
+
+        if match:
+            thinking = match.group(1).strip()
+            # 移除thinking部分，获取最终内容
+            final_content = re.sub(think_pattern, '', content, flags=re.DOTALL | re.IGNORECASE).strip()
+            return thinking, final_content
+
+        # 如果没有找到<think>标签，返回空thinking和完整内容
+        return "", content
     
     def _ensure_client(self):
         """确保客户端已初始化"""
@@ -27,37 +52,134 @@ class AIAgent:
     def chat(self, message: str, system_prompt: Optional[str] = None) -> str:
         """发送消息并获取回复"""
         self._ensure_client()
-        
+
         messages = []
-        
+
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
-        
+
         # 添加历史对话
         messages.extend(self.conversation_history)
-        
+
         # 添加当前消息
         messages.append({"role": "user", "content": message})
-        
+
         try:
             response = self.client.chat.completions.create(
                 model=self.model_name,
                 messages=messages,
-                temperature=0.7,
+                temperature=self.temperature,
                 max_tokens=4000
             )
-            
+
             assistant_message = response.choices[0].message.content
-            
+
             # 保存对话历史
             self.conversation_history.append({"role": "user", "content": message})
             self.conversation_history.append({"role": "assistant", "content": assistant_message})
-            
+
             return assistant_message
-        
+
         except Exception as e:
             return f"错误: {str(e)}"
-    
+
+    def chat_stream(
+        self,
+        message: str,
+        system_prompt: Optional[str] = None,
+        thinking_placeholder=None,
+        content_placeholder=None
+    ):
+        """发送消息并获取流式回复，支持thinking功能
+
+        Args:
+            message: 用户消息
+            system_prompt: 系统提示词
+            thinking_placeholder: Streamlit占位符，用于显示思考过程
+            content_placeholder: Streamlit占位符，用于显示最终内容
+
+        Returns:
+            完整的助手回复消息（包含thinking，如果有的话）
+        """
+        self._ensure_client()
+
+        messages = []
+
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+
+        # 添加历史对话
+        messages.extend(self.conversation_history)
+
+        # 添加当前消息
+        messages.append({"role": "user", "content": message})
+
+        try:
+            stream = self.client.chat.completions.create(
+                model=self.model_name,
+                messages=messages,
+                temperature=self.temperature,
+                max_tokens=4000,
+                stream=True
+            )
+
+            full_message = ""  # 完整消息（包含thinking）
+            reasoning_content = ""  # OpenAI o1 的 reasoning_content
+            main_content = ""  # 主要内容
+
+            # 是否在 <think> 标签内
+            in_think_tag = False
+            current_thinking = ""  # DeepSeek R1 的thinking内容
+            current_content = ""  # DeepSeek R1 的最终内容
+
+            # 逐块接收并显示
+            for chunk in stream:
+                # 处理 OpenAI o1 的 reasoning_content
+                if hasattr(chunk.choices[0].delta, 'reasoning_content') and chunk.choices[0].delta.reasoning_content:
+                    reasoning_chunk = chunk.choices[0].delta.reasoning_content
+                    reasoning_content += reasoning_chunk
+                    if thinking_placeholder:
+                        thinking_placeholder.markdown(f"**🤔 模型思考中...**\n\n{reasoning_content}")
+
+                # 处理常规 content
+                if chunk.choices[0].delta.content is not None:
+                    content_chunk = chunk.choices[0].delta.content
+                    full_message += content_chunk
+                    main_content += content_chunk
+
+                    # 检测 DeepSeek R1 的 <think> 标签
+                    # 实时解析thinking和content
+                    temp_thinking, temp_content = self.extract_thinking_from_content(full_message)
+
+                    # 更新显示
+                    if temp_thinking:
+                        # 发现了thinking内容
+                        if thinking_placeholder:
+                            thinking_placeholder.markdown(f"**🤔 模型思考中...**\n\n{temp_thinking}")
+                        if content_placeholder:
+                            content_placeholder.markdown(temp_content if temp_content else "*生成中...*")
+                    else:
+                        # 没有thinking标签，直接显示内容
+                        if content_placeholder:
+                            content_placeholder.markdown(full_message)
+                        elif thinking_placeholder:
+                            # 向后兼容：如果只提供了thinking_placeholder，就用它显示全部内容
+                            thinking_placeholder.markdown(full_message)
+
+            # 保存对话历史（保存完整消息，包括thinking）
+            self.conversation_history.append({"role": "user", "content": message})
+            self.conversation_history.append({"role": "assistant", "content": full_message})
+
+            return full_message
+
+        except Exception as e:
+            error_msg = f"错误: {str(e)}"
+            if content_placeholder:
+                content_placeholder.error(error_msg)
+            elif thinking_placeholder:
+                thinking_placeholder.error(error_msg)
+            return error_msg
+
     def clear_history(self):
         """清空对话历史"""
         self.conversation_history = []
@@ -65,9 +187,9 @@ class AIAgent:
 
 class EditorAgent(AIAgent):
     """主编AI助手"""
-    
-    def __init__(self, api_config: ModelConfig, model_name: str):
-        super().__init__(api_config, model_name, "主编")
+
+    def __init__(self, api_config: ModelConfig, model_name: str, temperature: float = 0.7):
+        super().__init__(api_config, model_name, "主编", temperature)
         self.system_prompt = """你是一位经验丰富的小说主编。你的职责包括：
 1. 根据用户提供的设定和要求，为写手生成详细、准确的写作提示词
 2. 审查写手的作品，确保内容符合剧情提纲、人物设定和世界观设定
@@ -82,15 +204,23 @@ class EditorAgent(AIAgent):
 """
     
     def generate_prompt_for_writer(
-        self, 
-        plot_outline: str, 
+        self,
+        plot_outline: str,
         character_settings: str,
         world_settings: str,
+        chapter_history: str,
         user_suggestions: str,
-        chapter_num: int
+        chapter_num: int,
+        thinking_placeholder=None,
+        content_placeholder=None
     ) -> str:
-        """为写手生成写作提示词"""
-        
+        """为写手生成写作提示词
+
+        Args:
+            thinking_placeholder: Streamlit占位符，用于显示主编的思考过程
+            content_placeholder: Streamlit占位符，用于显示生成的提示词
+        """
+
         message = f"""请根据以下信息，为写手生成第{chapter_num}章的详细写作提示词：
 
 【剧情提纲】
@@ -102,6 +232,9 @@ class EditorAgent(AIAgent):
 【世界观设定】
 {world_settings}
 
+【历史章节概要】
+{chapter_history}
+
 【用户创作建议】
 {user_suggestions}
 
@@ -111,9 +244,19 @@ class EditorAgent(AIAgent):
 3. 场景描述要点
 4. 需要注意的世界观细节
 5. 写作风格和氛围建议
+6. 与前面章节的衔接要点（如果有历史章节）
 """
-        
-        return self.chat(message, self.system_prompt)
+
+        # 如果提供了占位符，使用流式输出
+        if thinking_placeholder or content_placeholder:
+            return self.chat_stream(
+                message,
+                self.system_prompt,
+                thinking_placeholder=thinking_placeholder,
+                content_placeholder=content_placeholder
+            )
+        else:
+            return self.chat(message, self.system_prompt)
     
     def review_content(
         self,
@@ -124,11 +267,11 @@ class EditorAgent(AIAgent):
         chapter_num: int
     ) -> tuple:
         """审查写手的作品
-        
+
         Returns:
             (是否通过, 反馈意见)
         """
-        
+
         message = f"""请审查以下第{chapter_num}章的内容，检查是否符合设定要求：
 
 【待审查内容】
@@ -152,9 +295,9 @@ class EditorAgent(AIAgent):
 如果内容完全符合要求，approved为true，feedback给予肯定评价。
 如果有问题，approved为false，feedback中详细指出问题并给出修改建议。
 """
-        
+
         response = self.chat(message, self.system_prompt)
-        
+
         try:
             # 尝试解析JSON
             # 先提取JSON部分（可能包含在markdown代码块中）
@@ -164,7 +307,7 @@ class EditorAgent(AIAgent):
                 json_str = response.split("```")[1].split("```")[0].strip()
             else:
                 json_str = response
-            
+
             result = json.loads(json_str)
             return result.get("approved", False), result.get("feedback", "无反馈")
         except:
@@ -174,12 +317,51 @@ class EditorAgent(AIAgent):
             else:
                 return False, response
 
+    def generate_chapter_summary(
+        self,
+        content: str,
+        plot_outline: str,
+        character_settings: str,
+        world_settings: str,
+        chapter_num: int
+    ) -> str:
+        """生成章节内容概要
+
+        Returns:
+            章节概要文本
+        """
+
+        message = f"""请为以下第{chapter_num}章的内容生成一个简洁的概要：
+
+【章节内容】
+{content}
+
+【剧情提纲】
+{plot_outline}
+
+【人物设定】
+{character_settings}
+
+【世界观设定】
+{world_settings}
+
+请生成一个200-300字的概要，包括：
+1. 本章的主要情节发展
+2. 重要的人物行动和互动
+3. 关键的情节转折点
+4. 对后续情节的影响
+
+注意：概要应该简洁明了，便于后续章节创作时快速了解前情。直接输出概要内容，不要添加额外说明。
+"""
+
+        return self.chat(message, self.system_prompt)
+
 
 class WriterAgent(AIAgent):
     """写手AI助手"""
-    
-    def __init__(self, api_config: ModelConfig, model_name: str):
-        super().__init__(api_config, model_name, "写手")
+
+    def __init__(self, api_config: ModelConfig, model_name: str, temperature: float = 0.8):
+        super().__init__(api_config, model_name, "写手", temperature)
         self.system_prompt = """你是一位才华横溢的小说作家。你的职责是：
 1. 根据主编提供的写作提示词创作内容
 2. 确保内容符合所有设定要求
