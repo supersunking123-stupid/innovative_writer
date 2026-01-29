@@ -221,7 +221,8 @@ class EditorAgent(AIAgent):
             content_placeholder: Streamlit占位符，用于显示生成的提示词
         """
 
-        message = f"""请根据以下信息，为写手生成第{chapter_num}章的详细写作提示词：
+        # 构建主要内容（给写手的材料）
+        base_message = f"""请根据以下信息，为写手生成第{chapter_num}章的详细写作提示词：
 
 【剧情提纲】
 {plot_outline}
@@ -235,9 +236,6 @@ class EditorAgent(AIAgent):
 【历史章节概要】
 {chapter_history}
 
-【用户创作建议】
-{user_suggestions}
-
 请生成一个详细的写作提示词，包括：
 1. 本章的主要情节点
 2. 涉及的主要人物及其状态
@@ -246,6 +244,21 @@ class EditorAgent(AIAgent):
 5. 写作风格和氛围建议
 6. 与前面章节的衔接要点（如果有历史章节）
 """
+
+        # 如果有用户建议，作为额外的参考信息添加（但明确说明不需要在提示词中体现）
+        if user_suggestions and user_suggestions.strip():
+            message = base_message + f"""
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+⚠️ 以下是用户的创作建议，仅供你参考，帮助你更好地理解用户的创作意图。
+你在生成给写手的提示词时，不需要将这些建议明确写入或转述，但可以在构思提示词时将其作为参考因素。
+
+【用户创作建议（仅供主编参考）】
+{user_suggestions}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+"""
+        else:
+            message = base_message
 
         # 如果提供了占位符，使用流式输出
         if thinking_placeholder or content_placeholder:
@@ -331,7 +344,9 @@ class EditorAgent(AIAgent):
             章节概要文本
         """
 
-        message = f"""请为以下第{chapter_num}章的内容生成一个简洁的概要：
+        message = f"""你在写一份剧情摘要，只要提炼和总结剧情，去除里面多余的描写和对话，不需要对文章内容进行分析和评论。
+
+请为以下第{chapter_num}章的内容生成一个简洁的概要：
 
 【章节内容】
 {content}
@@ -375,10 +390,17 @@ class WriterAgent(AIAgent):
 - 注重细节描写和情感刻画
 """
     
-    def write_chapter(self, prompt: str, chapter_num: int) -> str:
-        """根据提示词创作章节"""
-        
-        message = f"""请根据以下提示词，创作第{chapter_num}章的内容：
+    def write_chapter(self, prompt: str, chapter_num: int, previous_chapter_final: str = "") -> str:
+        """根据提示词创作章节
+
+        Args:
+            prompt: 主编提供的写作提示词
+            chapter_num: 章节编号
+            previous_chapter_final: 上一章的最终版本内容（用于保持文风连贯）
+        """
+
+        # 构建基础消息
+        base_message = f"""请根据以下提示词，创作第{chapter_num}章的内容：
 
 {prompt}
 
@@ -388,16 +410,39 @@ class WriterAgent(AIAgent):
 3. 人物形象鲜明
 4. 描写生动细腻
 5. 直接输出章节内容，不要添加额外说明
+"""
+
+        # 如果有上一章的final版本，添加文风参考
+        if previous_chapter_final and previous_chapter_final.strip():
+            message = base_message + f"""
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📖 以下是上一章的最终版本，请仔细阅读并参考其文风、叙事节奏和写作风格，
+确保本章与上一章保持连贯一致的文学风格。
+
+【上一章最终版本】
+{previous_chapter_final}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 请开始创作：
 """
-        
+        else:
+            message = base_message + "\n请开始创作："
+
         return self.chat(message, self.system_prompt)
     
-    def rewrite_chapter(self, original_content: str, feedback: str, chapter_num: int) -> str:
-        """根据反馈重写章节"""
-        
-        message = f"""请根据主编的反馈意见，重写第{chapter_num}章：
+    def rewrite_chapter(self, original_content: str, feedback: str, chapter_num: int, previous_chapter_final: str = "") -> str:
+        """根据反馈重写章节
+
+        Args:
+            original_content: 原始内容
+            feedback: 主编的反馈意见
+            chapter_num: 章节编号
+            previous_chapter_final: 上一章的最终版本内容（用于保持文风连贯）
+        """
+
+        # 构建基础消息
+        base_message = f"""请根据主编的反馈意见，重写第{chapter_num}章：
 
 【原始内容】
 {original_content}
@@ -405,8 +450,24 @@ class WriterAgent(AIAgent):
 【主编反馈】
 {feedback}
 
-请修改内容，解决主编指出的所有问题。直接输出修改后的章节内容：
+请修改内容，解决主编指出的所有问题。"""
+
+        # 如果有上一章的final版本，添加文风参考
+        if previous_chapter_final and previous_chapter_final.strip():
+            message = base_message + f"""
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📖 以下是上一章的最终版本，请在修改时也参考其文风和写作风格，
+确保修改后的内容与上一章保持文风一致。
+
+【上一章最终版本】
+{previous_chapter_final}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+直接输出修改后的章节内容：
 """
-        
+        else:
+            message = base_message + "\n\n直接输出修改后的章节内容："
+
         return self.chat(message, self.system_prompt)
 

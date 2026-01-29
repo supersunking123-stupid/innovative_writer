@@ -154,6 +154,65 @@ def save_chapter(chapter_num: int, content: str, iteration: int = 0, output_dir:
 
     return filepath
 
+def read_previous_chapter_final(chapter_num: int, output_dir: str) -> tuple:
+    """读取上一章的final版本文件，如果不存在则尝试读取最后一个生成版本
+
+    Args:
+        chapter_num: 当前章节编号
+        output_dir: 输出目录
+
+    Returns:
+        (内容, 文件名) 元组，如果都不存在则返回 ("", "")
+    """
+    if chapter_num <= 1:
+        # 第一章没有上一章
+        return "", ""
+
+    previous_chapter_num = chapter_num - 1
+    output_path = Path(output_dir)
+
+    # 1. 优先尝试读取final版本
+    final_filename = f"chapter_{previous_chapter_num}_final.txt"
+    final_filepath = output_path / final_filename
+
+    if final_filepath.exists():
+        try:
+            with open(final_filepath, 'r', encoding='utf-8') as f:
+                return f.read(), final_filename
+        except Exception as e:
+            print(f"读取上一章final文件失败: {str(e)}")
+
+    # 2. 如果没有final文件，查找所有版本文件
+    version_pattern = f"chapter_{previous_chapter_num}_v*.txt"
+    version_files = list(output_path.glob(version_pattern))
+
+    if version_files:
+        # 解析版本号并找到最大的版本
+        version_info = []
+        for file in version_files:
+            try:
+                # 从文件名中提取版本号，例如 chapter_1_v2.txt -> 2
+                version_str = file.stem.split('_v')[1]
+                version_num = int(version_str)
+                version_info.append((version_num, file))
+            except (IndexError, ValueError):
+                continue
+
+        if version_info:
+            # 按版本号排序，取最大的
+            version_info.sort(key=lambda x: x[0], reverse=True)
+            latest_version_num, latest_file = version_info[0]
+
+            try:
+                with open(latest_file, 'r', encoding='utf-8') as f:
+                    return f.read(), latest_file.name
+            except Exception as e:
+                print(f"读取上一章版本文件失败: {str(e)}")
+
+    # 3. 如果都没有找到，返回空
+    return "", ""
+
+
 def create_chapter(
     editor: EditorAgent,
     writer: WriterAgent,
@@ -170,7 +229,32 @@ def create_chapter(
 
     status_placeholder = st.empty()
 
-    # 步骤0: 读取历史章节概要
+    # 步骤0: 读取上一章的final版本（如果存在）
+    previous_chapter_final = ""
+    previous_chapter_source = ""
+
+    if chapter_num > 1:
+        status_placeholder.info(f"📖 正在查找第{chapter_num - 1}章的最终版本...")
+        previous_chapter_final, previous_chapter_source = read_previous_chapter_final(chapter_num, output_dir)
+
+        if previous_chapter_final:
+            # 判断使用的是final版本还是生成版本
+            if "final" in previous_chapter_source:
+                st.success(f"✅ 已找到第{chapter_num - 1}章的最终版本（{previous_chapter_source}），写手将参考其文风")
+            else:
+                st.info(f"📄 未找到第{chapter_num - 1}章的final版本，使用AI生成的最后版本（{previous_chapter_source}）作为文风参考")
+
+            with st.expander(f"📄 查看第{chapter_num - 1}章参考版本（前500字）"):
+                preview = previous_chapter_final[:500]
+                if len(previous_chapter_final) > 500:
+                    preview += "..."
+                st.text(preview)
+                st.caption(f"来源文件：{previous_chapter_source}")
+        else:
+            st.warning(f"⚠️ 未找到第{chapter_num - 1}章的任何版本文件\n写手将在没有上一章文风参考的情况下创作")
+            st.info(f"💡 提示：如果你已经完成了第{chapter_num - 1}章的修改，请将最终版本保存为 chapter_{chapter_num - 1}_final.txt 并放在输出目录中")
+
+    # 步骤1: 读取历史章节概要
     status_placeholder.info("📚 正在读取历史章节...")
     chapter_history = get_history_context(settings_dir, chapter_num)
 
@@ -208,7 +292,7 @@ def create_chapter(
     
     # 步骤2: 写手创作初稿
     status_placeholder.info("✍️ 写手正在创作第一稿...")
-    content = writer.write_chapter(writer_prompt, chapter_num)
+    content = writer.write_chapter(writer_prompt, chapter_num, previous_chapter_final)
     
     # 步骤3: 主编审查-写手修改循环
     for iteration in range(max_iterations):
@@ -259,7 +343,7 @@ def create_chapter(
             if iteration < max_iterations - 1:
                 # 写手重写
                 status_placeholder.info("🔄 写手正在根据反馈修改...")
-                content = writer.rewrite_chapter(content, feedback, chapter_num)
+                content = writer.rewrite_chapter(content, feedback, chapter_num, previous_chapter_final)
                 # 保存中间版本
                 save_chapter(chapter_num, content, iteration, output_dir)
             else:
@@ -529,7 +613,7 @@ with st.sidebar:
         )
 
 # 主区域
-tab1, tab2, tab3 = st.tabs(["✍️ 创作", "📚 查看章节", "ℹ️ 使用说明"])
+tab1, tab2, tab3, tab4 = st.tabs(["✍️ 创作", "🎨 写手调试", "📚 查看章节", "ℹ️ 使用说明"])
 
 with tab1:
     st.header("开始创作")
@@ -545,9 +629,10 @@ with tab1:
     
     # 创作建议输入框
     user_suggestions = st.text_area(
-        "💡 创作建议（可选）",
+        "💡 给主编的创作建议（可选，写手不可见）",
         height=150,
-        placeholder="在这里输入对本章的特殊要求、想法或建议...\n例如：本章要突出主角的内心矛盾，节奏要紧张..."
+        placeholder="在这里输入对本章的特殊要求、想法或建议...\n例如：本章要突出主角的内心矛盾，节奏要紧张...\n\n注意：这些建议仅供主编参考，不会直接传递给写手。",
+        help="主编会参考这些建议来理解你的创作意图，但不会在给写手的提示词中明确体现这些内容"
     )
     
     # 开始创作按钮
@@ -762,6 +847,241 @@ with tab1:
                 st.code(traceback.format_exc())
 
 with tab2:
+    st.header("🎨 写手调试模式")
+    st.markdown("""
+    在这个模式下，你可以：
+    - 直接测试不同模型的写作效果
+    - 尝试不同temperature参数的影响
+    - 快速验证prompt的有效性
+    - 对比不同模型和参数的输出差异
+    """)
+
+    st.markdown("---")
+
+    # 调试模式的配置区域
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.subheader("🤖 模型配置")
+
+        # API选择
+        if not api_names:
+            st.error("❌ 未找到可用API配置！")
+            st.stop()
+
+        debug_writer_api = st.selectbox(
+            "选择API",
+            api_names,
+            key="debug_writer_api",
+            help="选择要测试的API服务"
+        )
+
+        # 模型选择
+        if debug_writer_api:
+            with st.spinner(f"正在获取 {debug_writer_api} 的模型列表..."):
+                debug_writer_models = config_manager.get_available_models(debug_writer_api)
+
+            if debug_writer_models:
+                debug_writer_model = st.selectbox(
+                    "选择模型",
+                    debug_writer_models,
+                    key="debug_writer_model",
+                    help="选择要测试的具体模型"
+                )
+            else:
+                st.error(f"无法获取 {debug_writer_api} 的模型列表")
+                debug_writer_model = None
+
+        # Temperature设置
+        debug_temperature = st.slider(
+            "Temperature",
+            min_value=0.0,
+            max_value=2.0,
+            value=0.8,
+            step=0.1,
+            key="debug_temperature",
+            help="控制输出的随机性和创造性"
+        )
+
+        st.info(f"🌡️ 当前Temperature: {debug_temperature}")
+
+        # 显示temperature说明
+        if debug_temperature < 0.5:
+            st.caption("📌 当前设置：保守稳定，输出可预测")
+        elif debug_temperature < 1.0:
+            st.caption("📌 当前设置：平衡创造性和稳定性")
+        else:
+            st.caption("📌 当前设置：高创造性，输出多样化")
+
+    with col2:
+        st.subheader("📊 当前配置")
+        st.info(f"""
+        **API**: {debug_writer_api if debug_writer_api else '未选择'}
+
+        **模型**: {debug_writer_model if 'debug_writer_model' in locals() and debug_writer_model else '未选择'}
+
+        **Temperature**: {debug_temperature}
+        """)
+
+    st.markdown("---")
+
+    # Prompt输入区域
+    st.subheader("✏️ 输入Prompt")
+
+    # 提供一些示例prompt
+    with st.expander("💡 查看Prompt示例"):
+        st.markdown("""
+        **示例1 - 场景描写**：
+        ```
+        请描写一个古代江南小镇的清晨场景，要求：
+        1. 突出烟雨蒙蒙的氛围
+        2. 描写早起的居民活动
+        3. 字数200字左右
+        ```
+
+        **示例2 - 人物对话**：
+        ```
+        创作一段两位武侠人物在竹林中相遇的对话，要求：
+        1. 体现人物性格差异
+        2. 暗含剑拔弩张的氛围
+        3. 对话简洁有力
+        ```
+
+        **示例3 - 情节发展**：
+        ```
+        续写以下情节：主角发现了隐藏在古籍中的线索，正要离开藏书阁时，听到身后传来脚步声...
+        要求：制造悬念，推动情节发展，300字左右。
+        ```
+        """)
+
+    user_prompt = st.text_area(
+        "输入你的Prompt",
+        height=200,
+        placeholder="在这里输入你想让写手生成的内容提示...\n例如：请创作一段主角在森林中迷路的场景描写，要求突出环境的神秘和主角的焦虑，200字左右。",
+        key="debug_user_prompt"
+    )
+
+    # 生成按钮
+    col1, col2, col3 = st.columns([2, 1, 1])
+    with col1:
+        generate_button = st.button("🚀 生成内容", type="primary", use_container_width=True)
+    with col2:
+        clear_button = st.button("🗑️ 清空结果", use_container_width=True)
+    with col3:
+        if st.button("📋 复制配置", use_container_width=True):
+            st.session_state['copy_to_main'] = True
+            st.success("✅ 配置已复制到主创作页面！")
+
+    # 清空结果
+    if clear_button:
+        if 'debug_results' in st.session_state:
+            del st.session_state['debug_results']
+        st.rerun()
+
+    # 生成内容
+    if generate_button:
+        if not user_prompt:
+            st.error("❌ 请输入Prompt")
+        elif not debug_writer_model:
+            st.error("❌ 请选择模型")
+        else:
+            st.markdown("---")
+            st.subheader("📝 生成结果")
+
+            # 获取API配置
+            debug_writer_config = config_manager.get_api_config(debug_writer_api)
+
+            # 初始化写手
+            with st.spinner("🤖 正在初始化写手..."):
+                debug_writer = WriterAgent(debug_writer_config, debug_writer_model, debug_temperature)
+
+            # 创建thinking和content显示区域
+            col1, col2 = st.columns(2)
+
+            with col1:
+                st.markdown("**🧠 AI思考过程**")
+                thinking_area = st.empty()
+
+            with col2:
+                st.markdown("**📝 生成内容**")
+                content_area = st.empty()
+
+            # 调用写手生成
+            try:
+                result = debug_writer.chat_stream(
+                    user_prompt,
+                    debug_writer.system_prompt,
+                    thinking_placeholder=thinking_area,
+                    content_placeholder=content_area
+                )
+
+                # 保存结果到session state
+                if 'debug_results' not in st.session_state:
+                    st.session_state['debug_results'] = []
+
+                st.session_state['debug_results'].append({
+                    'api': debug_writer_api,
+                    'model': debug_writer_model,
+                    'temperature': debug_temperature,
+                    'prompt': user_prompt,
+                    'result': result,
+                    'timestamp': __import__('datetime').datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                })
+
+                # 显示完整结果
+                st.markdown("---")
+                st.subheader("✅ 生成完成")
+
+                with st.expander("📄 查看完整内容", expanded=True):
+                    st.markdown(result)
+
+                # 统计信息
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.metric("字数", len(result))
+                with col2:
+                    st.metric("段落数", result.count('\n\n') + 1)
+                with col3:
+                    # 下载按钮
+                    st.download_button(
+                        "⬇️ 下载结果",
+                        result,
+                        file_name=f"debug_output_{__import__('datetime').datetime.now().strftime('%Y%m%d_%H%M%S')}.txt",
+                        mime="text/plain"
+                    )
+
+            except Exception as e:
+                st.error(f"❌ 生成过程中出现错误：{str(e)}")
+                import traceback
+                st.code(traceback.format_exc())
+
+    # 显示历史记录
+    if 'debug_results' in st.session_state and st.session_state['debug_results']:
+        st.markdown("---")
+        st.subheader("📚 测试历史")
+
+        for idx, record in enumerate(reversed(st.session_state['debug_results'])):
+            with st.expander(f"#{len(st.session_state['debug_results']) - idx} - {record['timestamp']} - {record['model']} (T={record['temperature']})"):
+                st.markdown(f"**配置**：{record['api']} / {record['model']} / Temperature: {record['temperature']}")
+                st.markdown(f"**Prompt**：")
+                st.text(record['prompt'])
+                st.markdown(f"**结果**：")
+                st.markdown(record['result'])
+
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.download_button(
+                        "⬇️ 下载",
+                        record['result'],
+                        file_name=f"debug_{idx}.txt",
+                        key=f"download_{idx}"
+                    )
+                with col2:
+                    if st.button("🗑️ 删除", key=f"delete_{idx}"):
+                        st.session_state['debug_results'].remove(record)
+                        st.rerun()
+
+with tab3:
     st.header("📚 已创作章节")
 
     # 获取输出目录
@@ -780,25 +1100,58 @@ with tab2:
         # 按章节分组
         chapters = {}
         for file in chapter_files:
-            # 解析文件名: chapter_1_v0.txt
+            # 解析文件名: chapter_1_v0.txt 或 chapter_1_final.txt
             parts = file.stem.split('_')
+            if len(parts) < 2:
+                continue  # 跳过格式不正确的文件
+
             chapter_num = parts[1]
-            version = parts[2][1:] if len(parts) > 2 else "0"
-            
+
+            # 解析版本号或final标记
+            if len(parts) >= 3:
+                version_part = parts[2]
+                if version_part == "final":
+                    version = "final"
+                elif version_part.startswith('v'):
+                    version = version_part[1:]  # 去掉 'v' 前缀
+                else:
+                    version = "0"
+            else:
+                version = "0"
+
             if chapter_num not in chapters:
                 chapters[chapter_num] = []
             chapters[chapter_num].append((version, file))
-        
+
         # 显示章节
         for chapter_num in sorted(chapters.keys(), key=int):
-            versions = sorted(chapters[chapter_num], key=lambda x: int(x[0]), reverse=True)
-            
+            versions = chapters[chapter_num]
+
+            # 对版本进行排序：final 排在最前面，数字版本按降序排列
+            def version_sort_key(item):
+                ver = item[0]
+                if ver == "final":
+                    return (0, 0)  # final 优先级最高
+                try:
+                    return (1, -int(ver))  # 数字版本按降序（负数实现降序）
+                except ValueError:
+                    return (2, 0)  # 无法解析的版本放在最后
+
+            versions = sorted(versions, key=version_sort_key)
+
             with st.expander(f"📖 第 {chapter_num} 章 共 {len(versions)} 个版本"):
                 # 选择版本
+                version_labels = []
+                for ver, _ in versions:
+                    if ver == "final":
+                        version_labels.append("最终版本 (final)")
+                    else:
+                        version_labels.append(f"第 {int(ver) + 1} 稿")
+
                 selected_version = st.selectbox(
                     "选择版本",
                     range(len(versions)),
-                    format_func=lambda i: f"第 {int(versions[i][0]) + 1} 稿",
+                    format_func=lambda i: version_labels[i],
                     key=f"version_select_{chapter_num}"
                 )
                 
@@ -811,14 +1164,79 @@ with tab2:
                 st.markdown("---")
                 st.write(content)
                 
-                # 下载按钮
-                st.download_button(
-                    "⬇️ 下载本章",
-                    content,
-                    file_name=version_file.name,
-                    mime="text/plain",
-                    key=f"download_{chapter_num}_{selected_version}"
-                )
+                # 按钮区域
+                col1, col2 = st.columns(2)
+
+                with col1:
+                    # 下载按钮
+                    st.download_button(
+                        "⬇️ 下载本章",
+                        content,
+                        file_name=version_file.name,
+                        mime="text/plain",
+                        key=f"download_{chapter_num}_{selected_version}"
+                    )
+
+                with col2:
+                    # 重新生成概要按钮
+                    if st.button(
+                        "🔄 重新生成概要",
+                        key=f"regenerate_summary_{chapter_num}",
+                        help="主编将读取chapter_N_final.txt文件重新生成本章概要"
+                    ):
+                        # 检查是否已配置主编
+                        if 'editor_model' not in locals() or not editor_model:
+                            st.error("❌ 请先在侧边栏配置主编模型")
+                        elif not settings_dir:
+                            st.error("❌ 请先在侧边栏配置设定文件目录")
+                        else:
+                            # 检查final文件是否存在
+                            final_file_path = output_path / f"chapter_{chapter_num}_final.txt"
+
+                            if not final_file_path.exists():
+                                st.error(f"❌ 未找到文件：chapter_{chapter_num}_final.txt\n\n请先手动修改章节并保存为final版本")
+                            else:
+                                try:
+                                    # 读取final文件内容
+                                    with st.spinner(f"📖 正在读取第{chapter_num}章final版本..."):
+                                        with open(final_file_path, 'r', encoding='utf-8') as f:
+                                            final_content = f.read()
+
+                                    # 读取设定文件
+                                    with st.spinner("📖 正在读取设定文件..."):
+                                        plot_outline = read_file(file_paths['plot_outline'])
+                                        character_settings = read_file(file_paths['characters'])
+                                        world_settings = read_file(file_paths['worldview'])
+
+                                    # 初始化主编
+                                    with st.spinner("🤖 正在初始化主编..."):
+                                        editor_config = config_manager.get_api_config(editor_api)
+                                        temp_editor = EditorAgent(editor_config, editor_model, editor_temperature)
+
+                                    # 生成概要
+                                    with st.spinner(f"📝 主编正在重新生成第{chapter_num}章概要..."):
+                                        new_summary = temp_editor.generate_chapter_summary(
+                                            final_content,
+                                            plot_outline,
+                                            character_settings,
+                                            world_settings,
+                                            int(chapter_num)
+                                        )
+
+                                    # 更新历史记录
+                                    update_chapter_summary(settings_dir, int(chapter_num), new_summary)
+
+                                    st.success(f"✅ 第{chapter_num}章概要已重新生成并保存到history.json")
+
+                                    # 显示新概要
+                                    st.markdown("---")
+                                    st.markdown("**📋 新生成的概要：**")
+                                    st.info(new_summary)
+
+                                except Exception as e:
+                                    st.error(f"❌ 生成概要时出现错误：{str(e)}")
+                                    import traceback
+                                    st.code(traceback.format_exc())
 
 with tab3:
     st.header("ℹ️ 使用说明")
