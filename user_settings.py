@@ -38,9 +38,11 @@ class UserSettings:
             "editor_api": "",
             "editor_model": "",
             "editor_temperature": 0.7,
+            "editor_thinking_mode": "think-medium",
             "writer_api": "",
             "writer_model": "",
             "writer_temperature": 0.8,
+            "writer_thinking_mode": "think-medium",
             "settings_dir": "",
             "output_dir": "outputs/chapters",
             "chapter_num": 1,
@@ -110,3 +112,11 @@ class UserSettings:
     def get_writer_temperature(self) -> float:
         """获取写手temperature"""
         return self.settings.get("writer_temperature", 0.8)
+
+    def get_editor_thinking_mode(self) -> str:
+        """获取主编thinking_mode"""
+        return self.settings.get("editor_thinking_mode", "think-medium")
+
+    def get_writer_thinking_mode(self) -> str:
+        """获取写手thinking_mode"""
+        return self.settings.get("writer_thinking_mode", "think-medium")

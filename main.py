@@ -292,7 +292,26 @@ def create_chapter(
     
     # 步骤2: 写手创作初稿
     status_placeholder.info("✍️ 写手正在创作第一稿...")
-    content = writer.write_chapter(writer_prompt, chapter_num, previous_chapter_final)
+
+    # 创建写手的思考和内容显示区域
+    st.markdown("#### 写手创作中...")
+    writer_col1, writer_col2 = st.columns(2)
+
+    with writer_col1:
+        st.markdown("**🧠 写手思考过程**")
+        writer_thinking_area = st.empty()
+
+    with writer_col2:
+        st.markdown("**📝 章节内容**")
+        writer_content_area = st.empty()
+
+    content = writer.write_chapter(
+        writer_prompt,
+        chapter_num,
+        previous_chapter_final,
+        thinking_placeholder=writer_thinking_area,
+        content_placeholder=writer_content_area
+    )
     
     # 步骤3: 主编审查-写手修改循环
     for iteration in range(max_iterations):
@@ -343,7 +362,27 @@ def create_chapter(
             if iteration < max_iterations - 1:
                 # 写手重写
                 status_placeholder.info("🔄 写手正在根据反馈修改...")
-                content = writer.rewrite_chapter(content, feedback, chapter_num, previous_chapter_final)
+
+                # 创建写手的思考和内容显示区域
+                st.markdown(f"#### 写手修改中（第 {iteration + 2} 稿）...")
+                rewrite_col1, rewrite_col2 = st.columns(2)
+
+                with rewrite_col1:
+                    st.markdown("**🧠 写手思考过程**")
+                    rewrite_thinking_area = st.empty()
+
+                with rewrite_col2:
+                    st.markdown("**📝 修改后内容**")
+                    rewrite_content_area = st.empty()
+
+                content = writer.rewrite_chapter(
+                    content,
+                    feedback,
+                    chapter_num,
+                    previous_chapter_final,
+                    thinking_placeholder=rewrite_thinking_area,
+                    content_placeholder=rewrite_content_area
+                )
                 # 保存中间版本
                 save_chapter(chapter_num, content, iteration, output_dir)
             else:
@@ -441,10 +480,25 @@ with st.sidebar:
                 key="editor_temperature",
                 help="控制主编输出的随机性。较低的值（如0.3）更确定和一致，较高的值（如1.0）更有创造性"
             )
+
+            # 如果选择的是doubao-seed模型，显示thinking_mode选项
+            if editor_model and editor_model.startswith("doubao-seed"):
+                saved_editor_thinking_mode = user_settings.get_editor_thinking_mode()
+                editor_thinking_mode = st.selectbox(
+                    "主编 Thinking Mode",
+                    ["no-think", "think-low", "think-medium", "think-high"],
+                    index=["no-think", "think-low", "think-medium", "think-high"].index(saved_editor_thinking_mode)
+                          if saved_editor_thinking_mode in ["no-think", "think-low", "think-medium", "think-high"] else 2,
+                    key="editor_thinking_mode",
+                    help="控制豆包模型的思考深度。no-think: 不思考，think-low: 低度思考，think-medium: 中度思考，think-high: 高度思考"
+                )
+            else:
+                editor_thinking_mode = None
         else:
             st.error(f"无法获取 {editor_api} 的模型列表")
             editor_model = None
             editor_temperature = 0.7
+            editor_thinking_mode = None
     
     st.markdown("---")
     
@@ -496,10 +550,25 @@ with st.sidebar:
                 key="writer_temperature",
                 help="控制写手输出的随机性和创造性。较低的值更保守，较高的值更有创意"
             )
+
+            # 如果选择的是doubao-seed模型，显示thinking_mode选项
+            if writer_model and writer_model.startswith("doubao-seed"):
+                saved_writer_thinking_mode = user_settings.get_writer_thinking_mode()
+                writer_thinking_mode = st.selectbox(
+                    "写手 Thinking Mode",
+                    ["no-think", "think-low", "think-medium", "think-high"],
+                    index=["no-think", "think-low", "think-medium", "think-high"].index(saved_writer_thinking_mode)
+                          if saved_writer_thinking_mode in ["no-think", "think-low", "think-medium", "think-high"] else 2,
+                    key="writer_thinking_mode",
+                    help="控制豆包模型的思考深度。no-think: 不思考，think-low: 低度思考，think-medium: 中度思考，think-high: 高度思考"
+                )
+            else:
+                writer_thinking_mode = None
         else:
             st.error(f"无法获取 {writer_api} 的模型列表")
             writer_model = None
             writer_temperature = 0.8
+            writer_thinking_mode = None
     
     st.markdown("---")
     
@@ -659,32 +728,44 @@ with tab1:
 
         # 保存用户设置
         if creation_mode == "单章节创作":
-            user_settings.update(
-                editor_api=editor_api,
-                editor_model=editor_model,
-                editor_temperature=editor_temperature,
-                writer_api=writer_api,
-                writer_model=writer_model,
-                writer_temperature=writer_temperature,
-                settings_dir=settings_dir,
-                output_dir=output_dir,
-                chapter_num=start_chapter,
-                max_iterations=max_iterations
-            )
+            update_data = {
+                "editor_api": editor_api,
+                "editor_model": editor_model,
+                "editor_temperature": editor_temperature,
+                "writer_api": writer_api,
+                "writer_model": writer_model,
+                "writer_temperature": writer_temperature,
+                "settings_dir": settings_dir,
+                "output_dir": output_dir,
+                "chapter_num": start_chapter,
+                "max_iterations": max_iterations
+            }
+            # 如果有thinking_mode设置，添加到更新数据中
+            if 'editor_thinking_mode' in locals() and editor_thinking_mode:
+                update_data["editor_thinking_mode"] = editor_thinking_mode
+            if 'writer_thinking_mode' in locals() and writer_thinking_mode:
+                update_data["writer_thinking_mode"] = writer_thinking_mode
+            user_settings.update(**update_data)
         else:
-            user_settings.update(
-                editor_api=editor_api,
-                editor_model=editor_model,
-                editor_temperature=editor_temperature,
-                writer_api=writer_api,
-                writer_model=writer_model,
-                writer_temperature=writer_temperature,
-                settings_dir=settings_dir,
-                output_dir=output_dir,
-                start_chapter=start_chapter,
-                end_chapter=end_chapter,
-                max_iterations=max_iterations
-            )
+            update_data = {
+                "editor_api": editor_api,
+                "editor_model": editor_model,
+                "editor_temperature": editor_temperature,
+                "writer_api": writer_api,
+                "writer_model": writer_model,
+                "writer_temperature": writer_temperature,
+                "settings_dir": settings_dir,
+                "output_dir": output_dir,
+                "start_chapter": start_chapter,
+                "end_chapter": end_chapter,
+                "max_iterations": max_iterations
+            }
+            # 如果有thinking_mode设置，添加到更新数据中
+            if 'editor_thinking_mode' in locals() and editor_thinking_mode:
+                update_data["editor_thinking_mode"] = editor_thinking_mode
+            if 'writer_thinking_mode' in locals() and writer_thinking_mode:
+                update_data["writer_thinking_mode"] = writer_thinking_mode
+            user_settings.update(**update_data)
 
         # 读取文件
         with st.spinner("📖 正在读取设定文件..."):
@@ -722,8 +803,18 @@ with tab1:
 
         # 初始化AI助手
         with st.spinner("🤖 正在初始化AI助手..."):
-            editor = EditorAgent(editor_config, editor_model, editor_temperature)
-            writer = WriterAgent(writer_config, writer_model, writer_temperature)
+            editor = EditorAgent(
+                editor_config,
+                editor_model,
+                editor_temperature,
+                thinking_mode=editor_thinking_mode if 'editor_thinking_mode' in locals() else None
+            )
+            writer = WriterAgent(
+                writer_config,
+                writer_model,
+                writer_temperature,
+                thinking_mode=writer_thinking_mode if 'writer_thinking_mode' in locals() else None
+            )
 
         st.success("✅ AI助手已就绪！")
         st.markdown("---")
@@ -903,6 +994,18 @@ with tab2:
             help="控制输出的随机性和创造性"
         )
 
+        # 如果选择的是doubao-seed模型，显示thinking_mode选项
+        if 'debug_writer_model' in locals() and debug_writer_model and debug_writer_model.startswith("doubao-seed"):
+            debug_thinking_mode = st.selectbox(
+                "Thinking Mode",
+                ["no-think", "think-low", "think-medium", "think-high"],
+                index=2,
+                key="debug_thinking_mode",
+                help="控制豆包模型的思考深度"
+            )
+        else:
+            debug_thinking_mode = None
+
         st.info(f"🌡️ 当前Temperature: {debug_temperature}")
 
         # 显示temperature说明
@@ -993,7 +1096,12 @@ with tab2:
 
             # 初始化写手
             with st.spinner("🤖 正在初始化写手..."):
-                debug_writer = WriterAgent(debug_writer_config, debug_writer_model, debug_temperature)
+                debug_writer = WriterAgent(
+                    debug_writer_config,
+                    debug_writer_model,
+                    debug_temperature,
+                    thinking_mode=debug_thinking_mode if 'debug_thinking_mode' in locals() else None
+                )
 
             # 创建thinking和content显示区域
             col1, col2 = st.columns(2)

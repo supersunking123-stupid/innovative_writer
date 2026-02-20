@@ -7,11 +7,12 @@ import re
 class AIAgent:
     """AI助手基类"""
 
-    def __init__(self, api_config: ModelConfig, model_name: str, role: str, temperature: float = 0.7):
+    def __init__(self, api_config: ModelConfig, model_name: str, role: str, temperature: float = 0.7, thinking_mode: str = None):
         self.api_config = api_config
         self.model_name = model_name
         self.role = role
         self.temperature = temperature
+        self.thinking_mode = thinking_mode
         self.conversation_history: List[Dict] = []
 
         # 延迟初始化客户端
@@ -46,7 +47,7 @@ class AIAgent:
             self.client = OpenAI(
                 api_key=self.api_config.api_key,
                 base_url=self.api_config.api_base,
-                timeout=60.0
+                timeout=600.0  # 10分钟超时，适配reasoning模型的长时间生成
             )
     
     def chat(self, message: str, system_prompt: Optional[str] = None) -> str:
@@ -65,12 +66,27 @@ class AIAgent:
         messages.append({"role": "user", "content": message})
 
         try:
-            response = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=messages,
-                temperature=self.temperature,
-                max_tokens=4000
-            )
+            # 构建基础参数
+            params = {
+                "model": self.model_name,
+                "messages": messages,
+                "temperature": self.temperature,
+                "max_tokens": 8192
+            }
+
+            # 如果是doubao-seed模型且设置了thinking_mode，添加extra_body参数
+            if self.thinking_mode and self.model_name.startswith("doubao-seed"):
+                # 将thinking_mode映射到reasoning_effort
+                thinking_mode_map = {
+                    "no-think": "minimal",
+                    "think-low": "low",
+                    "think-medium": "medium",
+                    "think-high": "high"
+                }
+                reasoning_effort = thinking_mode_map.get(self.thinking_mode, "medium")
+                params["extra_body"] = {"reasoning_effort": reasoning_effort}
+
+            response = self.client.chat.completions.create(**params)
 
             assistant_message = response.choices[0].message.content
 
@@ -115,17 +131,33 @@ class AIAgent:
         messages.append({"role": "user", "content": message})
 
         try:
-            stream = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=messages,
-                temperature=self.temperature,
-                max_tokens=4000,
-                stream=True
-            )
+            # 构建基础参数
+            params = {
+                "model": self.model_name,
+                "messages": messages,
+                "temperature": self.temperature,
+                "max_tokens": 8192,
+                "stream": True
+            }
+
+            # 如果是doubao-seed模型且设置了thinking_mode，添加extra_body参数
+            if self.thinking_mode and self.model_name.startswith("doubao-seed"):
+                # 将thinking_mode映射到reasoning_effort
+                thinking_mode_map = {
+                    "no-think": "minimal",
+                    "think-low": "low",
+                    "think-medium": "medium",
+                    "think-high": "high"
+                }
+                reasoning_effort = thinking_mode_map.get(self.thinking_mode, "medium")
+                params["extra_body"] = {"reasoning_effort": reasoning_effort}
+
+            stream = self.client.chat.completions.create(**params)
 
             full_message = ""  # 完整消息（包含thinking）
             reasoning_content = ""  # OpenAI o1 的 reasoning_content
             main_content = ""  # 主要内容
+            chunk_count = 0  # 调试：统计接收的chunk数量
 
             # 是否在 <think> 标签内
             in_think_tag = False
@@ -134,6 +166,7 @@ class AIAgent:
 
             # 逐块接收并显示
             for chunk in stream:
+                chunk_count += 1
                 # 处理 OpenAI o1 的 reasoning_content
                 if hasattr(chunk.choices[0].delta, 'reasoning_content') and chunk.choices[0].delta.reasoning_content:
                     reasoning_chunk = chunk.choices[0].delta.reasoning_content
@@ -166,6 +199,9 @@ class AIAgent:
                             # 向后兼容：如果只提供了thinking_placeholder，就用它显示全部内容
                             thinking_placeholder.markdown(full_message)
 
+            # 流式输出完成，显示统计信息
+            print(f"[调试] 流式输出完成 - 接收chunks: {chunk_count}, 总字符数: {len(full_message)}, 总字数: {len(full_message.replace(' ', ''))}")
+
             # 保存对话历史（保存完整消息，包括thinking）
             self.conversation_history.append({"role": "user", "content": message})
             self.conversation_history.append({"role": "assistant", "content": full_message})
@@ -174,6 +210,7 @@ class AIAgent:
 
         except Exception as e:
             error_msg = f"错误: {str(e)}"
+            print(f"[错误] 流式输出异常: {error_msg}")  # 调试：打印错误信息
             if content_placeholder:
                 content_placeholder.error(error_msg)
             elif thinking_placeholder:
@@ -188,8 +225,8 @@ class AIAgent:
 class EditorAgent(AIAgent):
     """主编AI助手"""
 
-    def __init__(self, api_config: ModelConfig, model_name: str, temperature: float = 0.7):
-        super().__init__(api_config, model_name, "主编", temperature)
+    def __init__(self, api_config: ModelConfig, model_name: str, temperature: float = 0.7, thinking_mode: str = None):
+        super().__init__(api_config, model_name, "主编", temperature, thinking_mode)
         self.system_prompt = """你是一位经验丰富的小说主编。你的职责包括：
 1. 根据用户提供的设定和要求，为写手生成详细、准确的写作提示词
 2. 审查写手的作品，确保内容符合剧情提纲、人物设定和世界观设定
@@ -375,8 +412,8 @@ class EditorAgent(AIAgent):
 class WriterAgent(AIAgent):
     """写手AI助手"""
 
-    def __init__(self, api_config: ModelConfig, model_name: str, temperature: float = 0.8):
-        super().__init__(api_config, model_name, "写手", temperature)
+    def __init__(self, api_config: ModelConfig, model_name: str, temperature: float = 0.8, thinking_mode: str = None):
+        super().__init__(api_config, model_name, "写手", temperature, thinking_mode)
         self.system_prompt = """你是一位才华横溢的小说作家。你的职责是：
 1. 根据主编提供的写作提示词创作内容
 2. 确保内容符合所有设定要求
@@ -390,13 +427,22 @@ class WriterAgent(AIAgent):
 - 注重细节描写和情感刻画
 """
     
-    def write_chapter(self, prompt: str, chapter_num: int, previous_chapter_final: str = "") -> str:
+    def write_chapter(
+        self,
+        prompt: str,
+        chapter_num: int,
+        previous_chapter_final: str = "",
+        thinking_placeholder=None,
+        content_placeholder=None
+    ) -> str:
         """根据提示词创作章节
 
         Args:
             prompt: 主编提供的写作提示词
             chapter_num: 章节编号
             previous_chapter_final: 上一章的最终版本内容（用于保持文风连贯）
+            thinking_placeholder: Streamlit占位符，用于显示写手的思考过程
+            content_placeholder: Streamlit占位符，用于显示生成的章节内容
         """
 
         # 构建基础消息
@@ -429,9 +475,26 @@ class WriterAgent(AIAgent):
         else:
             message = base_message + "\n请开始创作："
 
-        return self.chat(message, self.system_prompt)
+        # 如果提供了占位符，使用流式输出
+        if thinking_placeholder or content_placeholder:
+            return self.chat_stream(
+                message,
+                self.system_prompt,
+                thinking_placeholder=thinking_placeholder,
+                content_placeholder=content_placeholder
+            )
+        else:
+            return self.chat(message, self.system_prompt)
     
-    def rewrite_chapter(self, original_content: str, feedback: str, chapter_num: int, previous_chapter_final: str = "") -> str:
+    def rewrite_chapter(
+        self,
+        original_content: str,
+        feedback: str,
+        chapter_num: int,
+        previous_chapter_final: str = "",
+        thinking_placeholder=None,
+        content_placeholder=None
+    ) -> str:
         """根据反馈重写章节
 
         Args:
@@ -439,6 +502,8 @@ class WriterAgent(AIAgent):
             feedback: 主编的反馈意见
             chapter_num: 章节编号
             previous_chapter_final: 上一章的最终版本内容（用于保持文风连贯）
+            thinking_placeholder: Streamlit占位符，用于显示写手的思考过程
+            content_placeholder: Streamlit占位符，用于显示修改后的章节内容
         """
 
         # 构建基础消息
@@ -469,5 +534,14 @@ class WriterAgent(AIAgent):
         else:
             message = base_message + "\n\n直接输出修改后的章节内容："
 
-        return self.chat(message, self.system_prompt)
+        # 如果提供了占位符，使用流式输出
+        if thinking_placeholder or content_placeholder:
+            return self.chat_stream(
+                message,
+                self.system_prompt,
+                thinking_placeholder=thinking_placeholder,
+                content_placeholder=content_placeholder
+            )
+        else:
+            return self.chat(message, self.system_prompt)
 

@@ -51,6 +51,7 @@ The `create_chapter()` function orchestrates the collaborative writing process:
 **UserSettings** (`user_settings.py`) - Persists user preferences in `.user_settings.json`:
 - Model selections (editor/writer API and model names)
 - Temperature settings for both agents
+- Thinking mode settings for both agents (doubao-seed models only)
 - Directory paths (settings directory, output directory)
 - Chapter numbers and iteration limits
 
@@ -75,6 +76,13 @@ The system looks for `chapter_{N-1}_final.txt` first, falling back to the latest
 - Supports DeepSeek R1-style `<think>` tags for showing reasoning process
 - Supports OpenAI o1-style `reasoning_content` field
 - Real-time display in two separate Streamlit placeholders (thinking vs. content)
+- Both EditorAgent and WriterAgent support streaming with thinking display
+
+**Doubao-Seed Thinking Mode** (`ai_agents.py`):
+- When model name starts with `doubao-seed`, a `thinking_mode` selector appears in the UI
+- Four modes: `no-think`, `think-low`, `think-medium`, `think-high`
+- Mapped to `reasoning_effort` values (`minimal`, `low`, `medium`, `high`) via `extra_body` parameter
+- Settings persisted in `user_settings.json` as `editor_thinking_mode` / `writer_thinking_mode`
 
 **Batch Chapter Creation** (`main.py:731-815`):
 - Can generate multiple consecutive chapters in one session
@@ -86,6 +94,8 @@ The system looks for `chapter_{N-1}_final.txt` first, falling back to the latest
 ### API Integration
 - All APIs must be OpenAI-compatible (use OpenAI SDK)
 - Client initialization is lazy (`_ensure_client()` in `ai_agents.py:43-50`)
+- Client timeout is set to 600 seconds to support long reasoning model generations
+- `max_tokens` is set to 8192 (doubao-seed model maximum)
 - Conversation history is maintained per agent instance unless explicitly cleared
 
 ### Prompt Engineering
